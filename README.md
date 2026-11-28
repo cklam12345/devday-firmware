@@ -219,10 +219,18 @@ Every terminal plug-in then pulls the local Codex usage through `codex
 app-server`, gets weather from public IP geolocation and Open-Meteo, and pushes
 one complete payload to the Usage and Weather screens. It needs no new Codex
 authorization, browser serial permission, or browser location prompt. The
-service is a per-user LaunchAgent on macOS and a systemd user service on Linux;
+service is a per-user LaunchAgent on macOS, a systemd user service on Linux,
+or a hidden Python process launched by a Startup shortcut on Windows;
 it does not need root access. During installation it records the connected
 terminal's factory eFuse serial and only sends the private payload back to that
 terminal on later plug-ins.
+
+While connected, content refreshes every 15 minutes; failed syncs retry after
+30 seconds. Windows requires Python 3.11+, Pillow and pyserial in the Python
+environment used to run `python tools/dash_sync.py --install`. The Windows log
+is `%LOCALAPPDATA%\DevDayTerminal\dash-sync.log`. Use `--uninstall` to stop the
+process and remove its Startup shortcut. USB sync requires this computer to
+be awake and signed in; the terminal's Wi-Fi connection alone does not run it.
 
 For one-off syncs and diagnostics:
 

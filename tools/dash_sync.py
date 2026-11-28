@@ -100,6 +100,10 @@ def find_codex_binary() -> str:
     configured = os.environ.get("CODEX_BIN")
     if configured and os.path.isfile(configured):
         return configured
+    if sys.platform == "win32":
+        npm = Path(os.environ.get("APPDATA", "")) / "npm/node_modules/@openai/codex/node_modules/@openai"
+        for candidate in npm.glob("codex-win32-*/vendor/*/codex/codex.exe"):
+            return str(candidate)
     for cand in (
         "/opt/homebrew/bin/codex",
         "/usr/local/bin/codex",
@@ -139,6 +143,7 @@ class AppServerClient:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
             limit=2 * 1024 * 1024,
+            **({"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}),
         )
         self._reader_task = asyncio.create_task(self._read_loop())
         await self.request(
@@ -158,6 +163,12 @@ class AppServerClient:
         process = self._process
         self._process = None
         if process is not None and process.returncode is None:
+            if process.stdin is not None:
+                process.stdin.close()
+                try:
+                    await process.stdin.wait_closed()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
             process.terminate()
             try:
                 await asyncio.wait_for(process.wait(), timeout=3)
@@ -670,13 +681,13 @@ def build_payload(
             "seven_day_total": format_tokens(seven_day_total_from_usage(usage)),
             "longest_run": format_duration(longest_run),
             "insight_left": " | ".join(insight_parts),
-            "insight_right": datetime.now().strftime("%a %-I:%M %p"),
+            "insight_right": datetime.now().strftime("%a %I:%M %p"),
             "days": days_from_usage(usage),
             "avatar_hex": avatar_hex,
         },
         # Shared header date, so the Usage and Agenda pages agree even when
         # weather is skipped (--offline / --no-weather).
-        "date": datetime.now().strftime("%A, %B %-d"),
+        "date": datetime.now().strftime("%A, %B ") + str(datetime.now().day),
     }
     if avatar_alt_hex:
         payload["dash"]["avatar_alt_hex"] = avatar_alt_hex
@@ -695,6 +706,9 @@ def build_payload(
 # USB serial (stdlib termios — no pyserial install)
 # ---------------------------------------------------------------------------
 def list_serial_candidates() -> List[str]:
+    if sys.platform == "win32":
+        from serial.tools import list_ports
+        return sorted(p.device for p in list_ports.comports() if p.vid == 0x303A)
     roots = Path("/dev")
     names = sorted(
         str(p)
@@ -707,6 +721,18 @@ def list_serial_candidates() -> List[str]:
 
 
 def open_serial(port: str):
+    if sys.platform == "win32":
+        import serial
+        connection = serial.Serial(port, BAUD, timeout=0.1, write_timeout=5)
+        try:
+            time.sleep(2.5)
+            connection.write(b"\n")
+            time.sleep(0.3)
+            connection.reset_input_buffer()
+            return connection
+        except Exception:
+            connection.close()
+            raise
     try:
         import termios
     except ImportError as exc:
@@ -757,12 +783,20 @@ SERIAL_CHUNK = 256
 SERIAL_CHUNK_PAUSE_S = 0.004
 
 
+def close_serial(fd) -> None:
+    if isinstance(fd, int):
+        os.close(fd)
+    else:
+        fd.close()
+
+
 def serial_write_line(fd: int, line: str) -> None:
     data = (line + "\n").encode("utf-8")
     total = 0
     while total < len(data):
         try:
-            n = os.write(fd, data[total : total + SERIAL_CHUNK])
+            chunk = data[total : total + SERIAL_CHUNK]
+            n = os.write(fd, chunk) if isinstance(fd, int) else fd.write(chunk)
         except BlockingIOError:
             time.sleep(0.01)
             continue
@@ -779,7 +813,7 @@ def serial_read_line(fd: int, timeout_s: float = 20.0) -> str:
     buf = bytearray()
     while time.time() < deadline:
         try:
-            chunk = os.read(fd, 1024)
+            chunk = os.read(fd, 1024) if isinstance(fd, int) else fd.read(1)
         except BlockingIOError:
             chunk = b""
         if chunk:
@@ -844,7 +878,7 @@ def write_config(port: str, settings: Dict[str, Any], expected_serial: str = "")
         serial_request(fd, "set-config", "config.write", settings, timeout_s=10)
         status = serial_request(fd, "post-config", "status", timeout_s=10)
     finally:
-        os.close(fd)
+        close_serial(fd)
     shown = {k: ("***" if "password" in k else v) for k, v in settings.items()}
     print(f"✓ config written: {shown}", file=sys.stderr)
     print(f"  connection: {status.get('connection')}", file=sys.stderr)
@@ -870,7 +904,7 @@ def reboot_device(port: str, expected_serial: str = "") -> None:
         except TimeoutError:
             pass  # the device may reset before the reply drains
     finally:
-        os.close(fd)
+        close_serial(fd)
     print("✓ rebooting", file=sys.stderr)
 
 
@@ -909,7 +943,7 @@ def push_to_device(port: str, payload: Dict[str, Any], expected_serial: str = ""
         except TimeoutError:
             pass
     finally:
-        os.close(fd)
+        close_serial(fd)
 
 
 # ---------------------------------------------------------------------------
@@ -1065,7 +1099,7 @@ def discover_terminal_serial(explicit_port: Optional[str]) -> str:
             try:
                 serial = verify_terminal(fd)
             finally:
-                os.close(fd)
+                close_serial(fd)
             print(f"trusted terminal {serial} at {port}", file=sys.stderr)
             return serial
         except Exception as exc:
@@ -1090,32 +1124,33 @@ def run_once(args: argparse.Namespace) -> int:
 
 def run_watch(args: argparse.Namespace) -> int:
     print("watching for terminal USB plug-in (Ctrl+C to stop)…", file=sys.stderr)
-    seen: set[str] = set()
+    next_sync: Dict[str, float] = {}
     configured_port = args.port
 
     def watched_ports() -> set[str]:
         if configured_port:
+            if sys.platform == "win32":
+                return {configured_port} & set(list_serial_candidates())
             return {configured_port} if Path(configured_port).exists() else set()
         return set(list_serial_candidates())
 
     # Ignore ports already present at start unless --push-existing.
     if not args.push_existing:
-        seen.update(watched_ports())
-        if seen:
-            print(f"  ignoring already-connected: {sorted(seen)}", file=sys.stderr)
+        next_sync.update({port: time.monotonic() + 900 for port in watched_ports()})
     while True:
         current = watched_ports()
-        new_ports = sorted(current - seen)
-        gone = seen - current
-        seen = current | (seen - gone)
-        for port in new_ports:
-            print(f"→ plugged in: {port}", file=sys.stderr)
+        next_sync = {port: due for port, due in next_sync.items() if port in current}
+        for port in sorted(current):
+            if time.monotonic() < next_sync.get(port, 0):
+                continue
+            print(f"→ syncing: {port}", file=sys.stderr)
             try:
                 args.port = port
                 run_once(args)
+                next_sync[port] = time.monotonic() + 900
             except Exception as exc:
                 print(f"  sync failed: {exc}", file=sys.stderr)
-            seen.add(port)
+                next_sync[port] = time.monotonic() + 30
         time.sleep(1.0)
 
 
@@ -1198,6 +1233,9 @@ def install_auto_sync(args: argparse.Namespace) -> Path:
     if len(terminal_serial) != 12:
         raise AppServerError("--terminal-serial must be a 12-character eFuse MAC")
     command = auto_sync_command(args, terminal_serial)
+    if sys.platform == "win32":
+        from windows_sync import install
+        return install(command, find_codex_binary())
     if sys.platform == "darwin":
         path = Path.home() / "Library" / "LaunchAgents" / f"{AUTO_SYNC_LABEL}.plist"
         log_path = Path.home() / "Library" / "Logs" / "DevDayTerminal" / "dash-sync.log"
@@ -1232,6 +1270,9 @@ def install_auto_sync(args: argparse.Namespace) -> Path:
 
 
 def uninstall_auto_sync() -> Path:
+    if sys.platform == "win32":
+        from windows_sync import uninstall
+        return uninstall()
     if sys.platform == "darwin":
         path = Path.home() / "Library" / "LaunchAgents" / f"{AUTO_SYNC_LABEL}.plist"
         domain = f"gui/{os.getuid()}"

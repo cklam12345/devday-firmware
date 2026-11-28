@@ -25,6 +25,8 @@ public:
   String(unsigned v) : s_(std::to_string(v)) {}
   String(long v) : s_(std::to_string(v)) {}
   String(unsigned long v) : s_(std::to_string(v)) {}
+  String(long long v) : s_(std::to_string(v)) {}
+  String(unsigned long long v) : s_(std::to_string(v)) {}
   String(float v, int decimals) { char b[32]; snprintf(b, sizeof b, "%.*f", decimals, (double)v); s_ = b; }
   String(double v, int decimals) { char b[32]; snprintf(b, sizeof b, "%.*f", decimals, v); s_ = b; }
 

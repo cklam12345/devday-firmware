@@ -436,7 +436,7 @@ static void terminalHeaderDark(const CardContent& c, const RenderStatus& st) {
   epaper.setFreeFont(&FreeMono9pt7b);
   epaper.setTextColor(TFT_WHITE, TFT_BLACK);
   epaper.setTextDatum(TL_DATUM);
-  epaper.drawString("[ DEV DAY 2026 ]", 14, 6, GFXFF);
+  epaper.drawString("[ HP Inc & open Ai CES 2027 ]", 14, 6, GFXFF);
 
   const int16_t wifi_x = W - 12 - 16; // glyph is 16 px wide
   drawWifiIcon(wifi_x, 8, st.wifi_connected, TFT_WHITE, TFT_BLACK);
@@ -1195,7 +1195,7 @@ static void renderSplash() {
 
   epaper.setTextDatum(MC_DATUM);
   epaper.setFreeFont(&FreeSans12pt7b);
-  epaper.drawString("OpenAI DevDay [2026]", W / 2, 184, GFXFF);
+  epaper.drawString("HP Inc & open Ai CES 2027", W / 2, 184, GFXFF);
   epaper.setFreeFont(&FreeSans9pt7b);
   epaper.drawString("Dev Day Terminal", W / 2, 214, GFXFF);
 

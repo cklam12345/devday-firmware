@@ -31,6 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dash_sync import (  # noqa: E402
     AppServerError,
     CONTENT_MAX_BYTES,
+    close_serial,
     normalize_terminal_serial,
     open_serial,
     resolve_port,
@@ -97,7 +98,7 @@ def main() -> int:
             verify_terminal(fd, normalize_terminal_serial(args.terminal_serial))
             data = serial_request(fd, "push", "content.push", params, timeout_s=25)
         finally:
-            os.close(fd)
+            close_serial(fd)
     except (AppServerError, TimeoutError, OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
